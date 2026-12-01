@@ -8,6 +8,11 @@ const tagList = document.querySelector("#tag-list");
 const messagePanel = document.querySelector("#message-panel");
 const messageForm = document.querySelector("#message-form");
 const messageList = document.querySelector("#message-list");
+const displayPanel = document.querySelector("#display-panel");
+const screenSaver = document.querySelector("#screen-saver");
+const screenSaverImage = document.querySelector("#screen-saver-image");
+const screenSaverTitle = document.querySelector("#screen-saver-title");
+const screenSaverCredit = document.querySelector("#screen-saver-credit");
 const notice = document.querySelector("#notice");
 const dueAlertPanel = document.querySelector("#due-alerts");
 const dueAlertList = document.querySelector("#due-alert-list");
@@ -18,8 +23,49 @@ let members = [];
 let tags = [];
 let messages = [];
 let noticeTimer;
+let screenSaverIdleMinutes = null;
+let idleTimer;
+let lastActivityAt = Date.now();
+let screenSaverSlideTimer;
+let screenSaverActive = false;
+let suppressWakeClick = false;
+let wakeClickTimer;
+let lastScreenSaverImageIndex = -1;
 const ALERT_WINDOW_MS = 60 * 60 * 1000;
 const TASKS_PER_PAGE = 10;
+const SCREEN_SAVER_SLIDE_INTERVAL_MS = 15 * 1000;
+const SCREEN_SAVER_IMAGES = [
+  {
+    src: "/static/screensaver/lion.jpg",
+    title: "Tryggve, the lion king of the Serengeti",
+    credit: "Giles Laurent · CC BY-SA 4.0",
+  },
+  {
+    src: "/static/screensaver/swan.jpg",
+    title: "Mute swan portrait",
+    credit: "Mathias Krumbholz · CC BY-SA 3.0",
+  },
+  {
+    src: "/static/screensaver/allium.jpg",
+    title: "Pink allium flower head",
+    credit: "Derek Ramsey (Ram-Man), with Chanticleer Garden · CC BY-SA 3.0",
+  },
+  {
+    src: "/static/screensaver/forest-road.jpg",
+    title: "Forest road in Slavne",
+    credit: "George Chernilevsky · Public domain",
+  },
+  {
+    src: "/static/screensaver/himalayas.jpg",
+    title: "Mountain lake in the Himalayas",
+    credit: "Vyacheslav Argenberg · CC BY 4.0",
+  },
+  {
+    src: "/static/screensaver/eiffel-tower.jpg",
+    title: "Eiffel Tower from the Champ de Mars",
+    credit: "Benh LIEU SONG · Public domain",
+  },
+];
 const AVATAR_OPTIONS = [
   { key: "happy", label: "Happy" },
   { key: "grin", label: "Big smile" },
@@ -86,6 +132,68 @@ function showNotice(message) {
   noticeTimer = setTimeout(() => { notice.hidden = true; }, 5000);
 }
 
+function resetIdleTimer() {
+  clearTimeout(idleTimer);
+  if (
+    screenSaverActive
+    || !Number.isInteger(screenSaverIdleMinutes)
+    || screenSaverIdleMinutes === 0
+  ) return;
+  const idleDuration = screenSaverIdleMinutes * 60 * 1000;
+  const timeUntilIdle = Math.max(
+    0,
+    idleDuration - (Date.now() - lastActivityAt),
+  );
+  idleTimer = window.setTimeout(
+    showScreenSaver,
+    timeUntilIdle,
+  );
+}
+
+function recordActivity() {
+  lastActivityAt = Date.now();
+  if (!screenSaverActive) resetIdleTimer();
+}
+
+function showRandomScreenSaverImage() {
+  let imageIndex = Math.floor(Math.random() * SCREEN_SAVER_IMAGES.length);
+  if (SCREEN_SAVER_IMAGES.length > 1 && imageIndex === lastScreenSaverImageIndex) {
+    imageIndex = (imageIndex + 1) % SCREEN_SAVER_IMAGES.length;
+  }
+  lastScreenSaverImageIndex = imageIndex;
+  const image = SCREEN_SAVER_IMAGES[imageIndex];
+  screenSaverImage.src = image.src;
+  screenSaverImage.alt = image.title;
+  screenSaverTitle.textContent = image.title;
+  screenSaverCredit.textContent = image.credit;
+}
+
+function showScreenSaver() {
+  if (screenSaverActive || screenSaverIdleMinutes === 0) return;
+  showRandomScreenSaverImage();
+  screenSaver.hidden = false;
+  screenSaverActive = true;
+  screenSaverSlideTimer = window.setInterval(
+    showRandomScreenSaverImage,
+    SCREEN_SAVER_SLIDE_INTERVAL_MS,
+  );
+}
+
+function hideScreenSaver() {
+  screenSaverActive = false;
+  clearInterval(screenSaverSlideTimer);
+  screenSaver.hidden = true;
+  recordActivity();
+}
+
+async function loadDisplaySettings() {
+  const settings = await api("/api/settings");
+  screenSaverIdleMinutes = settings.screensaver_idle_minutes;
+  document.querySelector("#screensaver-idle-minutes").value =
+    screenSaverIdleMinutes;
+  recordActivity();
+}
+
 function localDateTimeValue(date) {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
   return local.toISOString().slice(0, 16);
@@ -104,6 +212,7 @@ function openTaskForm(task = null) {
   memberPanel.hidden = true;
   tagsPanel.hidden = true;
   messagePanel.hidden = true;
+  displayPanel.hidden = true;
   resetTaskForm();
   if (task) {
     document.querySelector("#task-id").value = task.id;
@@ -123,6 +232,7 @@ function openMessageForm() {
   taskPanel.hidden = true;
   memberPanel.hidden = true;
   tagsPanel.hidden = true;
+  displayPanel.hidden = true;
   messagePanel.hidden = false;
   messageForm.reset();
   const selectedRecipient = document.querySelector("#message-filter-recipient").value;
@@ -624,6 +734,35 @@ taskForm.addEventListener("submit", async (event) => {
 
 document.querySelector("#new-task-button").addEventListener("click", () => openTaskForm());
 document.querySelector("#messages-toggle").addEventListener("click", openMessageForm);
+document.querySelector("#display-toggle").addEventListener("click", () => {
+  taskPanel.hidden = true;
+  memberPanel.hidden = true;
+  tagsPanel.hidden = true;
+  messagePanel.hidden = true;
+  displayPanel.hidden = !displayPanel.hidden;
+});
+document.querySelector("#close-display").addEventListener("click", () => {
+  displayPanel.hidden = true;
+});
+document.querySelector("#display-settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const minutes = Number(document.querySelector("#screensaver-idle-minutes").value);
+  try {
+    const settings = await api("/api/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ screensaver_idle_minutes: minutes }),
+    });
+    screenSaverIdleMinutes = settings.screensaver_idle_minutes;
+    document.querySelector("#screensaver-idle-minutes").value =
+      screenSaverIdleMinutes;
+    recordActivity();
+    showNotice(screenSaverIdleMinutes === 0
+      ? "Screen saver turned off."
+      : `Screen saver set to start after ${screenSaverIdleMinutes} minutes.`);
+  } catch (error) {
+    showNotice(error.message);
+  }
+});
 document.querySelectorAll(".emotion-button").forEach((button) => {
   button.addEventListener("click", () => {
     const textarea = document.querySelector("#message-content");
@@ -647,6 +786,7 @@ document.querySelector("#household-toggle").addEventListener("click", async () =
   taskPanel.hidden = true;
   tagsPanel.hidden = true;
   messagePanel.hidden = true;
+  displayPanel.hidden = true;
   memberPanel.hidden = !memberPanel.hidden;
   if (!memberPanel.hidden) await loadMembers();
 });
@@ -672,6 +812,7 @@ document.querySelector("#tags-toggle").addEventListener("click", async () => {
   taskPanel.hidden = true;
   memberPanel.hidden = true;
   messagePanel.hidden = true;
+  displayPanel.hidden = true;
   tagsPanel.hidden = !tagsPanel.hidden;
   if (!tagsPanel.hidden) await loadTags();
 });
@@ -730,7 +871,58 @@ document.querySelector("#next-page").addEventListener("click", () => {
   }
 });
 
+document.addEventListener("pointerdown", (event) => {
+  if (screenSaverActive) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    suppressWakeClick = true;
+    clearTimeout(wakeClickTimer);
+    wakeClickTimer = window.setTimeout(() => {
+      suppressWakeClick = false;
+    }, 1000);
+    hideScreenSaver();
+    return;
+  }
+  suppressWakeClick = false;
+  clearTimeout(wakeClickTimer);
+  recordActivity();
+}, true);
+document.addEventListener("click", (event) => {
+  if (suppressWakeClick) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    suppressWakeClick = false;
+    clearTimeout(wakeClickTimer);
+    return;
+  }
+  if (screenSaverActive) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    hideScreenSaver();
+    return;
+  }
+  recordActivity();
+}, true);
+document.addEventListener("keydown", (event) => {
+  if (screenSaverActive) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    hideScreenSaver();
+    return;
+  }
+  recordActivity();
+}, true);
+["change", "input", "wheel"].forEach((eventName) => {
+  document.addEventListener(eventName, () => {
+    if (!screenSaverActive) resetIdleTimer();
+  }, true);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") resetIdleTimer();
+});
+
 refreshData();
+loadDisplaySettings().catch((error) => showNotice(error.message));
 window.setInterval(() => {
   if (document.visibilityState === "visible") {
     loadTasks();

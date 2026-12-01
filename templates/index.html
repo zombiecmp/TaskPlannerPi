@@ -19,6 +19,7 @@
         <button class="button button-quiet" id="messages-toggle" type="button">＋ Message</button>
         <button class="button button-quiet" id="household-toggle" type="button">Household</button>
         <button class="button button-quiet" id="tags-toggle" type="button">Tags</button>
+        <button class="button button-quiet" id="display-toggle" type="button">Display</button>
         <button class="button button-primary" id="new-task-button" type="button">＋ New task</button>
       </div>
     </header>
@@ -139,6 +140,24 @@
       </form>
     </section>
 
+    <section class="panel display-panel" id="display-panel" hidden aria-labelledby="display-heading">
+      <div class="panel-heading">
+        <div>
+          <h2 id="display-heading">Screen saver</h2>
+          <p class="panel-copy">Show a rotating set of offline photos after the planner is idle.</p>
+        </div>
+        <button class="icon-button" id="close-display" type="button" aria-label="Close display settings">×</button>
+      </div>
+      <form class="display-settings-form" id="display-settings-form">
+        <label class="field" for="screensaver-idle-minutes">
+          <span>Start after (minutes)</span>
+          <input id="screensaver-idle-minutes" type="number" min="0" max="120" step="1" value="3" required>
+          <span class="optional">Set to 0 to turn off; maximum 120 minutes.</span>
+        </label>
+        <button class="button button-primary" type="submit">Save display settings</button>
+      </form>
+    </section>
+
     <section class="overview" aria-label="Task overview">
       <div>
         <p class="eyebrow">A LITTLE PROGRESS, EVERY DAY</p>
@@ -203,5 +222,13 @@
       <button class="button button-quiet page-button" id="next-page" type="button">Next →</button>
     </nav>
   </main>
+  <section class="screen-saver" id="screen-saver" hidden aria-label="Screen saver" tabindex="-1">
+    <img id="screen-saver-image" alt="">
+    <div class="screen-saver-caption">
+      <p class="screen-saver-title" id="screen-saver-title"></p>
+      <p class="screen-saver-credit" id="screen-saver-credit"></p>
+      <p class="screen-saver-hint">Touch or click anywhere to return</p>
+    </div>
+  </section>
 </body>
 </html>

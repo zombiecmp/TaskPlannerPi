@@ -29,6 +29,8 @@ LEGACY_AVATARS = {
     "🤗": "wink",
 }
 DEFAULT_TAGS = ("Home", "School", "Chores")
+DEFAULT_SCREENSAVER_IDLE_MINUTES = 3
+MAX_SCREENSAVER_IDLE_MINUTES = 120
 
 
 def create_app(test_config=None):
@@ -98,11 +100,19 @@ def create_app(test_config=None):
                 is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                name TEXT PRIMARY KEY,
+                value INTEGER NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_tasks_due_at ON tasks(due_at);
             CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(completed);
             CREATE INDEX IF NOT EXISTS idx_messages_recipient
                 ON messages(recipient_id, is_read, created_at);
             """
+        )
+        db.execute(
+            "INSERT OR IGNORE INTO app_settings (name, value) VALUES (?, ?)",
+            ("screensaver_idle_minutes", DEFAULT_SCREENSAVER_IDLE_MINUTES),
         )
         if db.execute("SELECT COUNT(*) FROM members").fetchone()[0] == 0:
             now = _utc_now()
@@ -160,6 +170,35 @@ def create_app(test_config=None):
     @app.get("/")
     def index():
         return render_template("index.html")
+
+    @app.get("/api/settings")
+    def get_settings():
+        setting = get_db().execute(
+            "SELECT value FROM app_settings WHERE name = ?",
+            ("screensaver_idle_minutes",),
+        ).fetchone()
+        return jsonify({"screensaver_idle_minutes": setting["value"]})
+
+    @app.patch("/api/settings")
+    def update_settings():
+        data = _json_body()
+        minutes = data.get("screensaver_idle_minutes")
+        if (
+            isinstance(minutes, bool)
+            or not isinstance(minutes, int)
+            or not 0 <= minutes <= MAX_SCREENSAVER_IDLE_MINUTES
+        ):
+            return _error(
+                f"Screensaver idle time must be a whole number from 0 to "
+                f"{MAX_SCREENSAVER_IDLE_MINUTES} minutes."
+            )
+        db = get_db()
+        db.execute(
+            "UPDATE app_settings SET value = ? WHERE name = ?",
+            (minutes, "screensaver_idle_minutes"),
+        )
+        db.commit()
+        return jsonify({"screensaver_idle_minutes": minutes})
 
     @app.get("/api/members")
     def list_members():

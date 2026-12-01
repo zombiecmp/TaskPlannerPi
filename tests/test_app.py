@@ -28,6 +28,50 @@ class TaskPlannerTests(unittest.TestCase):
         task.update(overrides)
         return self.client.post("/api/tasks", json=task)
 
+    def test_screensaver_idle_setting_defaults_and_persists(self):
+        self.assertEqual(
+            self.client.get("/api/settings").get_json(),
+            {"screensaver_idle_minutes": 3},
+        )
+        updated = self.client.patch(
+            "/api/settings", json={"screensaver_idle_minutes": 12}
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.get_json(), {"screensaver_idle_minutes": 12})
+
+        self.app = create_app(
+            {"TESTING": True, "DATABASE": self.app.config["DATABASE"]}
+        )
+        self.client = self.app.test_client()
+        self.assertEqual(
+            self.client.get("/api/settings").get_json(),
+            {"screensaver_idle_minutes": 12},
+        )
+
+    def test_screensaver_idle_setting_rejects_invalid_values(self):
+        for value in (-1, 121, 1.5, True, "3", None):
+            with self.subTest(value=value):
+                response = self.client.patch(
+                    "/api/settings",
+                    json={"screensaver_idle_minutes": value},
+                )
+                self.assertEqual(response.status_code, 400)
+
+    def test_bundled_screensaver_images_are_served(self):
+        for filename in (
+            "lion.jpg",
+            "swan.jpg",
+            "allium.jpg",
+            "forest-road.jpg",
+            "himalayas.jpg",
+            "eiffel-tower.jpg",
+        ):
+            with self.subTest(filename=filename):
+                response = self.client.get(f"/static/screensaver/{filename}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, "image/jpeg")
+                response.close()
+
     def test_create_list_complete_and_filter_task(self):
         created = self.create_task()
         self.assertEqual(created.status_code, 201)

@@ -277,6 +277,59 @@ h2 { margin-bottom: 0; font-size: 1.2rem; letter-spacing: -.025em; }
 .tag-name-field input { min-height: 42px; }
 .add-tag-form { align-items: flex-end; gap: 12px; }
 .add-tag-form .field { flex: 1; }
+.display-settings-form { display: flex; align-items: flex-end; gap: 12px; }
+.display-settings-form .field { flex: 1; max-width: 360px; }
+
+.screen-saver {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  overflow: hidden;
+  place-items: center;
+  background: #101714;
+  color: #fff;
+  touch-action: manipulation;
+}
+.screen-saver img {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.screen-saver::after {
+  position: absolute;
+  z-index: 1;
+  inset: 48% 0 0;
+  background: linear-gradient(transparent, rgb(0 0 0 / 78%));
+  content: "";
+  pointer-events: none;
+}
+.screen-saver-caption {
+  position: absolute;
+  z-index: 2;
+  right: max(28px, env(safe-area-inset-right));
+  bottom: max(24px, env(safe-area-inset-bottom));
+  left: max(28px, env(safe-area-inset-left));
+  text-align: center;
+  text-shadow: 0 2px 8px rgb(0 0 0 / 85%);
+}
+.screen-saver-title {
+  margin: 0;
+  font-size: clamp(1.35rem, 3vw, 2.5rem);
+  font-weight: 700;
+}
+.screen-saver-credit {
+  margin: 8px 0 0;
+  font-size: clamp(.85rem, 1.3vw, 1.1rem);
+}
+.screen-saver-hint {
+  margin: 16px 0 0;
+  color: rgb(255 255 255 / 82%);
+  font-size: clamp(.8rem, 1.2vw, 1rem);
+}
 
 [hidden] { display: none !important; }
 
@@ -306,6 +359,8 @@ h2 { margin-bottom: 0; font-size: 1.2rem; letter-spacing: -.025em; }
   .member-avatar-field { width: 105px; }
   .add-member-form, .add-tag-form { align-items: stretch; flex-direction: column; }
   .add-member-form .field, .add-tag-form .field { width: 100%; }
+  .display-settings-form { align-items: stretch; flex-direction: column; }
+  .display-settings-form .field { width: 100%; max-width: none; }
   .add-member-form .member-avatar-field { width: 100%; }
   .task-card { align-items: flex-start; gap: 7px; padding: 14px 12px; }
   .task-main { gap: 10px; }
@@ -332,6 +387,7 @@ h2 { margin-bottom: 0; font-size: 1.2rem; letter-spacing: -.025em; }
   .message-content { font-size: 1.1rem; }
   .message-status { font-size: .85rem; }
   .emotion-button { width: 52px; height: 52px; font-size: 1.4rem; }
+  .screen-saver-caption { right: 24px; bottom: 24px; left: 24px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

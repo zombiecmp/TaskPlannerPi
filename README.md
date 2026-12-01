@@ -6,9 +6,21 @@ A simple, touch-friendly household task board for a shared wall-mounted screen. 
 
 - **Application:** Python 3.10+ and Flask. One small Flask process serves the UI and a JSON API; there is no separate frontend build step or cloud dependency.
 - **Interface:** responsive HTML, CSS, and vanilla JavaScript, designed for a touch screen. Tasks can be created, edited, assigned, tagged, completed, filtered by status, due date, assignee, and tag, paginated 10 at a time, and deleted. Household members can leave messages for each other; recipients can mark messages as read and dismiss them. Household members can be added, renamed, given a face icon, and removed when they have no assigned tasks or messages. Face icons are locally served SVGs, so they do not depend on emoji fonts or internet access. Tags can be added, renamed, and removed when no tasks use them.
+- **Idle screensaver:** after three minutes without interaction, the planner displays a random bundled photo, rotating to another every 15 seconds. Touch or click to return to the dashboard. Use **Display** to set the delay from 0 to 120 minutes (0 disables it); the setting is saved in SQLite. The photos are stored locally and work offline.
 - **Persistence:** SQLite database stored on the host—not browser local storage. The default database is `instance/task_planner.sqlite3`; Windows and Raspberry Pi each keep their own file unless you deliberately move or back it up. Task due times are saved as local wall-clock time, so the Pi should use the household's timezone.
 - **Reminders and retention:** the open task board highlights each incomplete task due within one hour and refreshes every minute. These are in-app alerts, not push notifications; the app must be open to see them. Completed tasks are permanently deleted seven days after being marked complete. Cleanup runs when the app starts and whenever the task list is requested. Reopening a task clears its completion date; completing it again starts a fresh seven-day period.
 - **Network model:** the service listens on localhost by default. On the Pi it can listen on the home network so the kiosk browser and family phones can reach it. There are no accounts; use only on a trusted home network and do not forward its port to the internet.
+
+### Screensaver photo credits
+
+The screensaver photos are bundled from Wikimedia Commons. Their captions show the photographer and license; the source pages and license terms are listed here:
+
+- [Lion in the Serengeti](https://commons.wikimedia.org/wiki/File:011_The_lion_king_Tryggve_in_the_Serengeti_National_Park_Photo_by_Giles_Laurent.jpg) — Giles Laurent, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- [Mute swan portrait](https://commons.wikimedia.org/wiki/File:Cygnus_olor_portrait_(MK).jpg) — Mathias Krumbholz, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+- [Pink allium flower](https://commons.wikimedia.org/wiki/File:Allium_%27Lucy_Ball%27_Pink_Flower_Head_2236px.jpg) — Derek Ramsey (Ram-Man), with co-attribution to Chanticleer Garden, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+- [Forest road in Slavne](https://commons.wikimedia.org/wiki/File:Forest_road_Slavne_2017_G8.jpg) — George Chernilevsky, public domain.
+- [Mountain lake in the Himalayas](https://commons.wikimedia.org/wiki/File:Mountains_in_snow,_Mountain_lake,_Chola_Valley,_Nepal,_Himalayas.jpg) — Vyacheslav Argenberg, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- [Eiffel Tower from the Champ de Mars](https://commons.wikimedia.org/wiki/File:Tour_Eiffel_Wikimedia_Commons.jpg) — Benh LIEU SONG, public domain.
 
 ## Run locally on Windows
 
