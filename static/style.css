@@ -104,6 +104,97 @@ h2 { margin-bottom: 0; font-size: 1.2rem; letter-spacing: -.025em; }
 }
 .field textarea { resize: vertical; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgb(46 105 77 / 12%); }
+.time-manual-entry {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.time-unit-entry {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: #474b44;
+  font-size: .82rem;
+  font-weight: 700;
+}
+.time-unit-entry input {
+  min-width: 0;
+  min-height: 76px;
+  padding: 8px 4px;
+  text-align: center;
+}
+.time-clock-button { width: 100%; }
+.time-clock-dialog {
+  width: min(92vw, 420px);
+  max-width: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: 0 16px 48px rgb(34 42 32 / 22%);
+}
+.time-clock-dialog::backdrop { background: rgb(20 25 21 / 48%); }
+.time-clock-content { display: grid; gap: 14px; padding: 22px; }
+.time-clock-content h2 { text-align: center; }
+.time-clock-value {
+  margin: 0;
+  color: var(--green-dark);
+  font-size: 1.8rem;
+  font-weight: 800;
+  text-align: center;
+}
+.time-clock-modes, .time-clock-period {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.time-clock-modes button[aria-pressed="true"],
+.time-clock-period button[aria-pressed="true"] {
+  color: var(--green-dark);
+  background: var(--green-light);
+}
+.time-clock-dial {
+  position: relative;
+  width: min(72vw, 280px);
+  margin: 0 auto;
+  border: 1px solid #dcded5;
+  border-radius: 50%;
+  background: #f3f5ef;
+  aspect-ratio: 1;
+}
+.time-clock-dial::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--green);
+  content: "";
+  transform: translate(-50%, -50%);
+}
+.time-clock-number {
+  position: absolute;
+  display: grid;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  color: var(--ink);
+  background: transparent;
+  font-size: 1rem;
+  font-weight: 700;
+  transform: translate(-50%, -50%);
+}
+.time-clock-number:hover,
+.time-clock-number[aria-pressed="true"] {
+  color: #fff;
+  background: var(--green);
+}
+.time-clock-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .emotion-picker { display: flex; flex-wrap: wrap; gap: 7px; }
 .emotion-button {
   display: grid;
@@ -298,12 +389,18 @@ h2 { margin-bottom: 0; font-size: 1.2rem; letter-spacing: -.025em; }
 .calendar-weekdays, .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .calendar-weekdays { margin-bottom: 6px; color: var(--muted); font-size: .86rem; font-weight: 700; text-align: center; }
 .calendar-weekdays span { padding: 10px 4px; }
+.calendar-weekdays span:first-child,
+.calendar-weekdays span:last-child { border-radius: 8px; color: var(--coral); background: #faf4eb; }
 .calendar-grid { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; gap: 1px; background: var(--line); }
 .calendar-day { min-width: 0; min-height: 122px; padding: 6px; background: var(--card); }
 .calendar-day.outside-month { background: #f7f7f2; }
+.calendar-day.is-weekend { background: #faf4eb; }
+.calendar-day.outside-month.is-weekend { background: #f4f0e9; }
 .calendar-day.outside-month .calendar-day-number { color: #a4a69e; }
+.calendar-day.is-weekend:not(.outside-month) .calendar-day-number { color: var(--coral); }
 .calendar-day.is-selected { box-shadow: inset 0 0 0 2px var(--green); }
-.calendar-day.is-today .calendar-day-number { color: var(--green); font-weight: 800; }
+.calendar-day.is-today { background: var(--green-light); }
+.calendar-day.is-today .calendar-day-number { color: #fff; background: var(--green); font-weight: 800; }
 .calendar-day-number { display: block; width: 32px; height: 32px; margin: 0 0 4px; border: 0; border-radius: 50%; color: var(--ink); background: transparent; font-weight: 700; }
 .calendar-day-number:hover { background: var(--green-light); }
 .calendar-event-chip { display: block; width: 100%; overflow: hidden; margin-top: 3px; padding: 4px 6px; border: 0; border-radius: 5px; background: var(--green-light); color: var(--green-dark); font-size: .76rem; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
@@ -421,6 +518,16 @@ h2 { margin-bottom: 0; font-size: 1.2rem; letter-spacing: -.025em; }
   .pagination { gap: 8px; }
   .page-button { min-width: 0; padding: 0 12px; font-size: .88rem; }
   .page-indicator { min-width: 85px; font-size: .85rem; }
+}
+
+@media (max-height: 560px) {
+  .time-clock-dialog { max-height: 92vh; overflow-y: auto; }
+  .time-clock-content { gap: 8px; padding: 12px; }
+  .time-clock-value { font-size: 1.4rem; }
+  .time-clock-dial { width: min(64vw, 190px); }
+  .time-clock-modes .button,
+  .time-clock-period .button,
+  .time-clock-actions .button { min-height: 40px; }
 }
 
 @media (min-width: 1200px) {

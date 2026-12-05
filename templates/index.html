@@ -86,10 +86,27 @@
             <span>Who is doing it?</span>
             <select id="task-assignee" name="assigned_to" required></select>
           </label>
-          <label class="field">
+          <div class="field">
             <span>Due date and time</span>
-            <input id="task-due" name="due_at" type="datetime-local" required>
-          </label>
+            <input id="task-due-date" type="date" required aria-label="Due date">
+            <div class="time-picker" id="task-due-time" data-time-picker>
+              <div class="time-manual-entry">
+                <div class="time-spinner">
+                  <div class="time-unit-entry">
+                    <span>Hour</span>
+                    <input class="time-hour-entry" type="number" min="0" max="23" step="1" inputmode="numeric" required aria-label="Due time hour">
+                  </div>
+                </div>
+                <div class="time-spinner">
+                  <div class="time-unit-entry">
+                    <span>Minute</span>
+                    <input class="time-minute-entry" type="number" min="0" max="59" step="1" inputmode="numeric" required aria-label="Due time minute">
+                  </div>
+                </div>
+              </div>
+              <button class="button button-quiet time-clock-button" type="button" aria-label="Choose due time from clock">Clock</button>
+            </div>
+          </div>
           <label class="field">
             <span>Tag <span class="optional">(optional)</span></span>
             <select id="task-tag" name="tag_id"></select>
@@ -267,18 +284,50 @@
               <span>Start date</span>
               <input id="calendar-start-date" type="date" required>
             </label>
-            <label class="field calendar-time-field">
+            <div class="field calendar-time-field">
               <span>Start time</span>
-              <input id="calendar-start-time" type="time" required>
-            </label>
+              <div class="time-picker" id="calendar-start-time" data-time-picker>
+                <div class="time-manual-entry">
+                  <div class="time-spinner">
+                    <div class="time-unit-entry">
+                      <span>Hour</span>
+                      <input class="time-hour-entry" type="number" min="0" max="23" step="1" inputmode="numeric" required aria-label="Start time hour">
+                    </div>
+                  </div>
+                  <div class="time-spinner">
+                    <div class="time-unit-entry">
+                      <span>Minute</span>
+                      <input class="time-minute-entry" type="number" min="0" max="59" step="1" inputmode="numeric" required aria-label="Start time minute">
+                      </div>
+                  </div>
+                </div>
+                <button class="button button-quiet time-clock-button" type="button" aria-label="Choose start time from clock">Clock</button>
+              </div>
+            </div>
             <label class="field">
               <span>End date</span>
               <input id="calendar-end-date" type="date" required>
             </label>
-            <label class="field calendar-time-field">
+            <div class="field calendar-time-field">
               <span>End time</span>
-              <input id="calendar-end-time" type="time" required>
-            </label>
+              <div class="time-picker" id="calendar-end-time" data-time-picker>
+                <div class="time-manual-entry">
+                  <div class="time-spinner">
+                    <div class="time-unit-entry">
+                      <span>Hour</span>
+                      <input class="time-hour-entry" type="number" min="0" max="23" step="1" inputmode="numeric" required aria-label="End time hour">
+                    </div>
+                  </div>
+                  <div class="time-spinner">
+                    <div class="time-unit-entry">
+                      <span>Minute</span>
+                      <input class="time-minute-entry" type="number" min="0" max="59" step="1" inputmode="numeric" required aria-label="End time minute">
+                      </div>
+                  </div>
+                </div>
+                <button class="button button-quiet time-clock-button" type="button" aria-label="Choose end time from clock">Clock</button>
+              </div>
+            </div>
             <label class="field">
               <span>Reminder</span>
               <select id="calendar-reminder">
@@ -349,6 +398,25 @@
       </section>
     </section>
   </main>
+  <dialog class="time-clock-dialog" id="time-clock-dialog" aria-labelledby="time-clock-heading">
+    <div class="time-clock-content">
+      <h2 id="time-clock-heading">Choose time</h2>
+      <p class="time-clock-value" id="time-clock-value" aria-live="polite"></p>
+      <div class="time-clock-modes">
+        <button class="button button-quiet" id="time-clock-hour-mode" type="button" aria-pressed="true">Hour</button>
+        <button class="button button-quiet" id="time-clock-minute-mode" type="button" aria-pressed="false">Minute</button>
+      </div>
+      <div class="time-clock-period" aria-label="AM or PM">
+        <button class="button button-quiet" id="time-clock-am" type="button" aria-pressed="true">AM</button>
+        <button class="button button-quiet" id="time-clock-pm" type="button" aria-pressed="false">PM</button>
+      </div>
+      <div class="time-clock-dial" id="time-clock-dial" role="group" aria-label="Choose an hour"></div>
+      <div class="time-clock-actions">
+        <button class="button button-quiet" id="time-clock-cancel" type="button">Cancel</button>
+        <button class="button button-primary" id="time-clock-done" type="button">Use time</button>
+      </div>
+    </div>
+  </dialog>
   <section class="screen-saver" id="screen-saver" hidden aria-label="Screen saver" tabindex="-1">
     <img id="screen-saver-image" alt="">
     <div class="screen-saver-caption">

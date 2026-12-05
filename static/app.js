@@ -212,12 +212,150 @@ function localDateTimeValue(date) {
   return local.toISOString().slice(0, 16);
 }
 
+function setTimePickerValue(picker, value) {
+  const [hour, minute] = value.split(":");
+  picker.querySelector(".time-hour-entry").value = String(Number(hour));
+  picker.querySelector(".time-minute-entry").value = String(Number(minute));
+}
+
+function getTimePickerValue(picker) {
+  const hour = picker.querySelector(".time-hour-entry").value;
+  const minute = picker.querySelector(".time-minute-entry").value;
+  if (hour === "" || minute === "") return "";
+  const hourNumber = Number(hour);
+  const minuteNumber = Number(minute);
+  if (
+    !Number.isInteger(hourNumber) ||
+    hourNumber < 0 ||
+    hourNumber > 23 ||
+    !Number.isInteger(minuteNumber) ||
+    minuteNumber < 0 ||
+    minuteNumber > 59
+  ) {
+    return "";
+  }
+  return `${String(hourNumber).padStart(2, "0")}:${String(minuteNumber).padStart(2, "0")}`;
+}
+
+const timeClockDialog = document.querySelector("#time-clock-dialog");
+const timeClockDial = document.querySelector("#time-clock-dial");
+let activeTimePicker = null;
+let clockHour = 0;
+let clockMinute = 0;
+let clockMode = "hour";
+
+function renderTimeClock() {
+  const hour12 = clockHour % 12 || 12;
+  const period = clockHour >= 12 ? "pm" : "am";
+  document.querySelector("#time-clock-value").textContent =
+    `${hour12}:${String(clockMinute).padStart(2, "0")} ${period.toUpperCase()}`;
+  document.querySelector("#time-clock-hour-mode").setAttribute(
+    "aria-pressed",
+    String(clockMode === "hour"),
+  );
+  document.querySelector("#time-clock-minute-mode").setAttribute(
+    "aria-pressed",
+    String(clockMode === "minute"),
+  );
+  document.querySelector("#time-clock-am").setAttribute(
+    "aria-pressed",
+    String(period === "am"),
+  );
+  document.querySelector("#time-clock-pm").setAttribute(
+    "aria-pressed",
+    String(period === "pm"),
+  );
+  timeClockDial.setAttribute(
+    "aria-label",
+    clockMode === "hour" ? "Choose an hour" : "Choose minutes",
+  );
+  timeClockDial.replaceChildren();
+
+  const values = clockMode === "hour"
+    ? Array.from({ length: 12 }, (_, index) => index + 1)
+    : Array.from({ length: 12 }, (_, index) => index * 5);
+  values.forEach((value, index) => {
+    const button = document.createElement("button");
+    const label = clockMode === "hour"
+      ? String(value)
+      : String(value).padStart(2, "0");
+    button.className = "time-clock-number";
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute(
+      "aria-label",
+      clockMode === "hour" ? `${value} o'clock` : `${label} minutes`,
+    );
+    const angle = (index * 30 * Math.PI) / 180;
+    button.style.left = `${50 + 40 * Math.sin(angle)}%`;
+    button.style.top = `${50 - 40 * Math.cos(angle)}%`;
+    if (
+      (clockMode === "hour" && value === hour12) ||
+      (clockMode === "minute" && value === clockMinute)
+    ) {
+      button.setAttribute("aria-pressed", "true");
+    } else {
+      button.setAttribute("aria-pressed", "false");
+    }
+    button.addEventListener("click", () => {
+      if (clockMode === "hour") {
+        clockHour = (value % 12) + (clockHour >= 12 ? 12 : 0);
+        clockMode = "minute";
+      } else {
+        clockMinute = value;
+      }
+      renderTimeClock();
+    });
+    timeClockDial.append(button);
+  });
+}
+
+document.querySelectorAll(".time-clock-button").forEach((button) => {
+  button.addEventListener("click", () => {
+    activeTimePicker = button.closest("[data-time-picker]");
+    const hour = Number(activeTimePicker.querySelector(".time-hour-entry").value);
+    const minute = Number(activeTimePicker.querySelector(".time-minute-entry").value);
+    clockHour = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 0;
+    clockMinute = Number.isInteger(minute) && minute >= 0 && minute <= 59
+      ? minute
+      : 0;
+    clockMode = "hour";
+    renderTimeClock();
+    timeClockDialog.showModal();
+  });
+});
+document.querySelector("#time-clock-hour-mode").addEventListener("click", () => {
+  clockMode = "hour";
+  renderTimeClock();
+});
+document.querySelector("#time-clock-minute-mode").addEventListener("click", () => {
+  clockMode = "minute";
+  renderTimeClock();
+});
+["am", "pm"].forEach((period) => {
+  document.querySelector(`#time-clock-${period}`).addEventListener("click", () => {
+    clockHour = (clockHour % 12) + (period === "pm" ? 12 : 0);
+    renderTimeClock();
+  });
+});
+document.querySelector("#time-clock-cancel").addEventListener("click", () => {
+  timeClockDialog.close();
+});
+document.querySelector("#time-clock-done").addEventListener("click", () => {
+  if (!activeTimePicker) return;
+  activeTimePicker.querySelector(".time-hour-entry").value = String(clockHour);
+  activeTimePicker.querySelector(".time-minute-entry").value = String(clockMinute);
+  timeClockDialog.close();
+});
+
 function resetTaskForm() {
   taskForm.reset();
   document.querySelector("#task-id").value = "";
   document.querySelector("#task-form-heading").textContent = "Create a task";
   document.querySelector("#save-task-button").textContent = "Add task";
-  document.querySelector("#task-due").value = localDateTimeValue(new Date(Date.now() + 60 * 60 * 1000));
+  const due = localDateTimeValue(new Date(Date.now() + 60 * 60 * 1000));
+  document.querySelector("#task-due-date").value = due.slice(0, 10);
+  setTimePickerValue(document.querySelector("#task-due-time"), due.slice(11, 16));
 }
 
 function openTaskForm(task = null) {
@@ -231,7 +369,11 @@ function openTaskForm(task = null) {
     document.querySelector("#task-id").value = task.id;
     document.querySelector("#task-title").value = task.title;
     document.querySelector("#task-assignee").value = task.assigned_to;
-    document.querySelector("#task-due").value = task.due_at;
+    document.querySelector("#task-due-date").value = task.due_at.slice(0, 10);
+    setTimePickerValue(
+      document.querySelector("#task-due-time"),
+      task.due_at.slice(11, 16),
+    );
     document.querySelector("#task-tag").value = task.tag_id || "";
     document.querySelector("#task-details").value = task.details;
     document.querySelector("#task-form-heading").textContent = "Edit task";
@@ -280,6 +422,15 @@ function calendarMonthGridStart(month) {
   const firstDay = new Date(month.getFullYear(), month.getMonth(), 1);
   firstDay.setDate(firstDay.getDate() - firstDay.getDay());
   return firstDay;
+}
+
+function selectCalendarDate(date) {
+  calendarSelectedDate = date;
+  const selectedDate = calendarDateString(date);
+  calendarGrid.querySelectorAll(".calendar-day").forEach((cell) => {
+    cell.classList.toggle("is-selected", cell.dataset.date === selectedDate);
+  });
+  renderCalendarAgenda();
 }
 
 function calendarEventOccursOnDate(event, date) {
@@ -351,8 +502,12 @@ function renderCalendarGrid() {
     const dateValue = calendarDateString(date);
     const cell = document.createElement("div");
     cell.className = "calendar-day";
+    cell.dataset.date = dateValue;
     if (date.getMonth() !== calendarMonth.getMonth()) {
       cell.classList.add("outside-month");
+    }
+    if (date.getDay() === 0 || date.getDay() === 6) {
+      cell.classList.add("is-weekend");
     }
     if (dateValue === today) cell.classList.add("is-today");
     if (dateValue === selected) cell.classList.add("is-selected");
@@ -362,9 +517,7 @@ function renderCalendarGrid() {
     dayButton.textContent = String(date.getDate());
     dayButton.setAttribute("aria-label", `Show events for ${formatCalendarDate(dateValue)}`);
     dayButton.addEventListener("click", () => {
-      calendarSelectedDate = date;
-      renderCalendarGrid();
-      renderCalendarAgenda();
+      selectCalendarDate(date);
     });
     cell.append(dayButton);
     const dayEvents = calendarEvents.filter((event) => calendarEventOccursOnDate(event, date));
@@ -386,6 +539,15 @@ function renderCalendarGrid() {
     calendarGrid.append(cell);
   }
 }
+
+calendarGrid.addEventListener("dblclick", (event) => {
+  if (event.target.closest(".calendar-event-chip")) return;
+  const cell = event.target.closest(".calendar-day");
+  if (!cell) return;
+  event.preventDefault();
+  selectCalendarDate(calendarDateFromString(cell.dataset.date));
+  openCalendarEvent();
+});
 
 function createCalendarAgendaCard(event) {
   const card = document.createElement("button");
@@ -471,9 +633,10 @@ function renderCalendarParticipantOptions(selectedIds = []) {
 function setCalendarAllDayMode(allDay) {
   document.querySelectorAll(".calendar-time-field").forEach((field) => {
     field.hidden = allDay;
+    field.querySelectorAll(".time-hour-entry, .time-minute-entry").forEach((input) => {
+      input.required = !allDay;
+    });
   });
-  document.querySelector("#calendar-start-time").required = !allDay;
-  document.querySelector("#calendar-end-time").required = !allDay;
 }
 
 function setCalendarRepeatMode(repeating) {
@@ -525,10 +688,14 @@ function setCalendarEventFormValues(event = null) {
   document.querySelector("#calendar-all-day").checked = allDay;
   document.querySelector("#calendar-start-date").value = start.slice(0, 10);
   document.querySelector("#calendar-end-date").value = end.slice(0, 10);
-  document.querySelector("#calendar-start-time").value =
-    allDay ? "09:00" : start.slice(11, 16);
-  document.querySelector("#calendar-end-time").value =
-    allDay ? "10:00" : end.slice(11, 16);
+  setTimePickerValue(
+    document.querySelector("#calendar-start-time"),
+    allDay ? "09:00" : start.slice(11, 16),
+  );
+  setTimePickerValue(
+    document.querySelector("#calendar-end-time"),
+    allDay ? "10:00" : end.slice(11, 16),
+  );
   document.querySelector("#calendar-reminder").value =
     event?.reminder_minutes == null ? "" : String(event.reminder_minutes);
   document.querySelector("#calendar-repeat-unit").value =
@@ -567,10 +734,10 @@ function calendarFormPayload() {
     ].map((checkbox) => Number(checkbox.value)),
     start_at: allDay
       ? dateStart
-      : `${dateStart}T${document.querySelector("#calendar-start-time").value}`,
+      : `${dateStart}T${getTimePickerValue(document.querySelector("#calendar-start-time"))}`,
     end_at: allDay
       ? dateEnd
-      : `${dateEnd}T${document.querySelector("#calendar-end-time").value}`,
+      : `${dateEnd}T${getTimePickerValue(document.querySelector("#calendar-end-time"))}`,
     all_day: allDay,
     reminder_minutes: reminderValue === "" ? null : Number(reminderValue),
     recurrence_unit: repeatUnit || null,
@@ -1150,7 +1317,9 @@ taskForm.addEventListener("submit", async (event) => {
     title: document.querySelector("#task-title").value,
     details: document.querySelector("#task-details").value,
     assigned_to: Number(document.querySelector("#task-assignee").value),
-    due_at: document.querySelector("#task-due").value,
+    due_at: `${document.querySelector("#task-due-date").value}T${getTimePickerValue(
+      document.querySelector("#task-due-time"),
+    )}`,
     tag_id: document.querySelector("#task-tag").value
       ? Number(document.querySelector("#task-tag").value)
       : null,
