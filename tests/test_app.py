@@ -28,6 +28,215 @@ class TaskPlannerTests(unittest.TestCase):
         task.update(overrides)
         return self.client.post("/api/tasks", json=task)
 
+    def create_calendar_event(self, **overrides):
+        members = self.client.get("/api/members").get_json()
+        event = {
+            "title": "Family outing",
+            "location": "City park",
+            "created_by": self.member_id,
+            "participant_ids": [self.member_id, members[1]["id"]],
+            "start_at": "2030-01-01T10:00",
+            "end_at": "2030-01-01T11:00",
+            "all_day": False,
+            "reminder_minutes": 10,
+            "recurrence_interval": None,
+            "recurrence_unit": None,
+            "recurrence_until": None,
+        }
+        event.update(overrides)
+        return self.client.post("/api/calendar/events", json=event)
+
+    def test_calendar_event_creation_and_month_range(self):
+        created = self.create_calendar_event()
+        self.assertEqual(created.status_code, 201)
+        events = self.client.get(
+            "/api/calendar/events?start=2030-01-01&end=2030-02-01"
+        ).get_json()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["title"], "Family outing")
+        self.assertEqual(events[0]["participants"], ["Me", "Wife"])
+        self.assertEqual(events[0]["created_by_name"], "Me")
+        self.assertEqual(events[0]["reminder_minutes"], 10)
+
+        invalid_range = self.client.get(
+            "/api/calendar/events?start=2030-01-01&end=2030-04-01"
+        )
+        self.assertEqual(invalid_range.status_code, 400)
+
+    def test_calendar_event_validation(self):
+        self.assertEqual(
+            self.create_calendar_event(title="").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.create_calendar_event(participant_ids=[]).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.create_calendar_event(participant_ids=[9999]).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.create_calendar_event(
+                start_at="2030-01-01T11:00",
+                end_at="2030-01-01T10:00",
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.create_calendar_event(
+                reminder_minutes=15,
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.create_calendar_event(
+                recurrence_unit="month",
+                recurrence_interval=0,
+            ).status_code,
+            400,
+        )
+
+    def test_recurring_calendar_occurrences_can_be_edited_and_deleted(self):
+        created = self.create_calendar_event(
+            recurrence_unit="week",
+            recurrence_interval=2,
+            recurrence_until="2030-02-01",
+        )
+        self.assertEqual(created.status_code, 201)
+        event_id = created.get_json()["id"]
+        occurrences = self.client.get(
+            "/api/calendar/events?start=2030-01-01&end=2030-02-01"
+        ).get_json()
+        self.assertEqual(
+            [event["occurrence_start_at"] for event in occurrences],
+            [
+                "2030-01-01T10:00",
+                "2030-01-15T10:00",
+                "2030-01-29T10:00",
+            ],
+        )
+
+        members = self.client.get("/api/members").get_json()
+        edited = self.client.patch(
+            f"/api/calendar/events/{event_id}",
+            json={
+                "title": "Birthday lunch",
+                "location": "Cafe",
+                "created_by": members[1]["id"],
+                "participant_ids": [members[1]["id"]],
+                "start_at": "2030-01-15T12:00",
+                "end_at": "2030-01-15T13:00",
+                "all_day": False,
+                "reminder_minutes": 60,
+                "recurrence_interval": 2,
+                "recurrence_unit": "week",
+                "recurrence_until": "2030-02-01",
+                "scope": "occurrence",
+                "occurrence_start_at": "2030-01-15T10:00",
+            },
+        )
+        self.assertEqual(edited.status_code, 200)
+        occurrences = self.client.get(
+            "/api/calendar/events?start=2030-01-01&end=2030-02-01"
+        ).get_json()
+        edited_occurrence = next(
+            event for event in occurrences if event["occurrence_start_at"] == "2030-01-15T10:00"
+        )
+        self.assertEqual(edited_occurrence["title"], "Birthday lunch")
+        self.assertEqual(edited_occurrence["start_at"], "2030-01-15T12:00")
+        self.assertEqual(edited_occurrence["participants"], ["Wife"])
+
+        deleted = self.client.delete(
+            f"/api/calendar/events/{event_id}",
+            json={
+                "scope": "occurrence",
+                "occurrence_start_at": "2030-01-29T10:00",
+            },
+        )
+        self.assertEqual(deleted.status_code, 204)
+        occurrences = self.client.get(
+            "/api/calendar/events?start=2030-01-01&end=2030-02-01"
+        ).get_json()
+        self.assertEqual(
+            [event["occurrence_start_at"] for event in occurrences],
+            ["2030-01-01T10:00", "2030-01-15T10:00"],
+        )
+
+    def test_all_day_calendar_events_and_series_updates(self):
+        created = self.create_calendar_event(
+            title="School holiday",
+            start_at="2032-02-29",
+            end_at="2032-03-01",
+            all_day=True,
+            reminder_minutes=None,
+            recurrence_unit="year",
+            recurrence_interval=1,
+        )
+        self.assertEqual(created.status_code, 201)
+        event_id = created.get_json()["id"]
+        occurrences = self.client.get(
+            "/api/calendar/events?start=2032-02-01&end=2032-04-01"
+        ).get_json()
+        next_year = self.client.get(
+            "/api/calendar/events?start=2033-02-01&end=2033-04-01"
+        ).get_json()
+        self.assertEqual(
+            [event["start_at"] for event in occurrences + next_year],
+            ["2032-02-29", "2033-02-28"],
+        )
+
+        edited = self.client.patch(
+            f"/api/calendar/events/{event_id}",
+            json={
+                "title": "Family trip",
+                "location": "",
+                "created_by": self.member_id,
+                "participant_ids": [self.member_id],
+                "start_at": "2032-03-01",
+                "end_at": "2032-03-02",
+                "all_day": True,
+                "reminder_minutes": None,
+                "recurrence_unit": "year",
+                "recurrence_interval": 1,
+                "recurrence_until": None,
+                "scope": "series",
+            },
+        )
+        self.assertEqual(edited.status_code, 200)
+        occurrences = self.client.get(
+            "/api/calendar/events?start=2033-02-01&end=2033-04-01"
+        ).get_json()
+        self.assertEqual(occurrences[0]["start_at"], "2033-03-01")
+        self.assertEqual(occurrences[0]["title"], "Family trip")
+
+    def test_calendar_reminders_are_claimed_once(self):
+        now = datetime.now().replace(second=0, microsecond=0)
+        start = now.strftime("%Y-%m-%dT%H:%M")
+        end = (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+        created = self.create_calendar_event(
+            start_at=start,
+            end_at=end,
+            reminder_minutes=0,
+        )
+        self.assertEqual(created.status_code, 201)
+        first_claim = self.client.post(
+            "/api/calendar/reminders/claim", json={}
+        ).get_json()
+        self.assertEqual(len(first_claim), 1)
+        self.assertEqual(first_claim[0]["title"], "Family outing")
+        self.assertEqual(
+            self.client.post("/api/calendar/reminders/claim", json={}).get_json(),
+            [],
+        )
+
+    def test_calendar_events_prevent_removing_participants(self):
+        self.create_calendar_event()
+        self.assertEqual(
+            self.client.delete(f"/api/members/{self.member_id}").status_code,
+            409,
+        )
+
     def test_screensaver_idle_setting_defaults_and_persists(self):
         self.assertEqual(
             self.client.get("/api/settings").get_json(),

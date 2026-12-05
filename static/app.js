@@ -13,6 +13,14 @@ const screenSaver = document.querySelector("#screen-saver");
 const screenSaverImage = document.querySelector("#screen-saver-image");
 const screenSaverTitle = document.querySelector("#screen-saver-title");
 const screenSaverCredit = document.querySelector("#screen-saver-credit");
+const dashboardView = document.querySelector("#dashboard-view");
+const calendarView = document.querySelector("#calendar-view");
+const calendarEventPanel = document.querySelector("#calendar-event-panel");
+const calendarEventForm = document.querySelector("#calendar-event-form");
+const calendarGrid = document.querySelector("#calendar-grid");
+const calendarAgendaList = document.querySelector("#calendar-agenda-list");
+const calendarReminderPanel = document.querySelector("#calendar-reminder-alerts");
+const calendarReminderList = document.querySelector("#calendar-reminder-list");
 const notice = document.querySelector("#notice");
 const dueAlertPanel = document.querySelector("#due-alerts");
 const dueAlertList = document.querySelector("#due-alert-list");
@@ -31,9 +39,14 @@ let screenSaverActive = false;
 let suppressWakeClick = false;
 let wakeClickTimer;
 let lastScreenSaverImageIndex = -1;
+let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+let calendarSelectedDate = new Date();
+let calendarEvents = [];
+let calendarEditingEvent = null;
 const ALERT_WINDOW_MS = 60 * 60 * 1000;
 const TASKS_PER_PAGE = 10;
 const SCREEN_SAVER_SLIDE_INTERVAL_MS = 15 * 1000;
+const CALENDAR_REMINDER_POLL_MS = 30 * 1000;
 const SCREEN_SAVER_IMAGES = [
   {
     src: "/static/screensaver/lion.jpg",
@@ -249,6 +262,413 @@ function formatDue(value) {
     weekday: "short", month: "short", day: "numeric",
     hour: "numeric", minute: "2-digit",
   }).format(due);
+}
+
+function calendarDateString(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function calendarDateFromString(value) {
+  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function calendarMonthGridStart(month) {
+  const firstDay = new Date(month.getFullYear(), month.getMonth(), 1);
+  firstDay.setDate(firstDay.getDate() - firstDay.getDay());
+  return firstDay;
+}
+
+function calendarEventOccursOnDate(event, date) {
+  const dateValue = calendarDateString(date);
+  return event.start_at.slice(0, 10) <= dateValue
+    && event.end_at.slice(0, 10) >= dateValue;
+}
+
+function formatCalendarEventTime(event) {
+  if (event.all_day) return "All day";
+  const start = new Date(event.start_at);
+  const end = new Date(event.end_at);
+  const timeFormatter = new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  if (calendarDateString(start) === calendarDateString(end)) {
+    return `${timeFormatter.format(start)}–${timeFormatter.format(end)}`;
+  }
+  const dateFormatter = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return `${dateFormatter.format(start)} – ${dateFormatter.format(end)}`;
+}
+
+function formatCalendarDate(value) {
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  }).format(calendarDateFromString(value));
+}
+
+function calendarRecurrenceLabel(event) {
+  if (!event.recurrence_unit) return "";
+  const units = {
+    day: "day",
+    week: "week",
+    month: "month",
+    year: "year",
+  };
+  const unit = units[event.recurrence_unit];
+  const frequency = event.recurrence_interval === 1
+    ? `Every ${unit}`
+    : `Every ${event.recurrence_interval} ${unit}s`;
+  return event.recurrence_until
+    ? `${frequency}, until ${formatCalendarDate(event.recurrence_until)}`
+    : frequency;
+}
+
+function renderCalendarGrid() {
+  const monthLabel = new Intl.DateTimeFormat(undefined, {
+    month: "long",
+    year: "numeric",
+  }).format(calendarMonth);
+  document.querySelector("#calendar-month-label").textContent = monthLabel;
+  calendarGrid.setAttribute("aria-label", `${monthLabel} calendar`);
+  calendarGrid.replaceChildren();
+  const firstDate = calendarMonthGridStart(calendarMonth);
+  const today = calendarDateString(new Date());
+  const selected = calendarDateString(calendarSelectedDate);
+  for (let offset = 0; offset < 42; offset += 1) {
+    const date = new Date(firstDate);
+    date.setDate(firstDate.getDate() + offset);
+    const dateValue = calendarDateString(date);
+    const cell = document.createElement("div");
+    cell.className = "calendar-day";
+    if (date.getMonth() !== calendarMonth.getMonth()) {
+      cell.classList.add("outside-month");
+    }
+    if (dateValue === today) cell.classList.add("is-today");
+    if (dateValue === selected) cell.classList.add("is-selected");
+    const dayButton = document.createElement("button");
+    dayButton.className = "calendar-day-number";
+    dayButton.type = "button";
+    dayButton.textContent = String(date.getDate());
+    dayButton.setAttribute("aria-label", `Show events for ${formatCalendarDate(dateValue)}`);
+    dayButton.addEventListener("click", () => {
+      calendarSelectedDate = date;
+      renderCalendarGrid();
+      renderCalendarAgenda();
+    });
+    cell.append(dayButton);
+    const dayEvents = calendarEvents.filter((event) => calendarEventOccursOnDate(event, date));
+    dayEvents.slice(0, 3).forEach((event) => {
+      const eventButton = document.createElement("button");
+      eventButton.className = "calendar-event-chip";
+      eventButton.type = "button";
+      eventButton.textContent = event.title;
+      eventButton.title = `${event.title} · ${formatCalendarEventTime(event)}`;
+      eventButton.addEventListener("click", () => openCalendarEvent(event));
+      cell.append(eventButton);
+    });
+    if (dayEvents.length > 3) {
+      const more = document.createElement("p");
+      more.className = "calendar-more";
+      more.textContent = `+${dayEvents.length - 3} more`;
+      cell.append(more);
+    }
+    calendarGrid.append(cell);
+  }
+}
+
+function createCalendarAgendaCard(event) {
+  const card = document.createElement("button");
+  card.className = "calendar-agenda-card";
+  card.type = "button";
+  card.addEventListener("click", () => openCalendarEvent(event));
+  const title = document.createElement("span");
+  title.className = "calendar-agenda-title";
+  title.textContent = event.title;
+  const details = document.createElement("span");
+  details.className = "calendar-agenda-detail";
+  const attendeeText = event.participants.join(", ");
+  details.textContent = [
+    formatCalendarEventTime(event),
+    attendeeText ? `For ${attendeeText}` : "",
+    event.location,
+    calendarRecurrenceLabel(event),
+  ].filter(Boolean).join(" · ");
+  card.append(title, details);
+  return card;
+}
+
+function renderCalendarAgenda() {
+  const selectedDate = calendarDateString(calendarSelectedDate);
+  document.querySelector("#calendar-agenda-heading").textContent =
+    `Events for ${formatCalendarDate(selectedDate)}`;
+  calendarAgendaList.replaceChildren();
+  calendarAgendaList.className = "calendar-agenda-list";
+  const eventsForDate = calendarEvents.filter((event) =>
+    calendarEventOccursOnDate(event, calendarSelectedDate)
+  );
+  if (!eventsForDate.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const title = document.createElement("strong");
+    title.textContent = "No events on this day.";
+    const description = document.createElement("span");
+    description.textContent = "Add an event to put it on the family calendar.";
+    empty.append(title, description);
+    calendarAgendaList.append(empty);
+    return;
+  }
+  eventsForDate.forEach((event) => {
+    calendarAgendaList.append(createCalendarAgendaCard(event));
+  });
+}
+
+async function loadCalendarEvents() {
+  const firstDate = calendarMonthGridStart(calendarMonth);
+  const endDate = new Date(firstDate);
+  endDate.setDate(endDate.getDate() + 42);
+  const range = new URLSearchParams({
+    start: calendarDateString(firstDate),
+    end: calendarDateString(endDate),
+  });
+  try {
+    calendarEvents = await api(`/api/calendar/events?${range}`);
+    renderCalendarGrid();
+    renderCalendarAgenda();
+  } catch (error) {
+    showNotice(error.message);
+  }
+}
+
+function renderCalendarParticipantOptions(selectedIds = []) {
+  const options = document.querySelector("#calendar-participant-options");
+  options.replaceChildren();
+  members.forEach((member) => {
+    const label = document.createElement("label");
+    label.className = "calendar-member-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.name = "calendar-participant";
+    checkbox.value = member.id;
+    checkbox.checked = selectedIds.includes(member.id);
+    const name = document.createElement("span");
+    name.textContent = member.name;
+    label.append(checkbox, name);
+    options.append(label);
+  });
+}
+
+function setCalendarAllDayMode(allDay) {
+  document.querySelectorAll(".calendar-time-field").forEach((field) => {
+    field.hidden = allDay;
+  });
+  document.querySelector("#calendar-start-time").required = !allDay;
+  document.querySelector("#calendar-end-time").required = !allDay;
+}
+
+function setCalendarRepeatMode(repeating) {
+  document.querySelector("#calendar-repeat-interval-field").hidden = !repeating;
+  document.querySelector("#calendar-repeat-until-field").hidden = !repeating;
+}
+
+function setCalendarEventFormValues(event = null) {
+  const form = calendarEventForm;
+  form.reset();
+  calendarEditingEvent = event;
+  const isEditing = Boolean(event);
+  document.querySelector("#calendar-event-id").value = event?.id || "";
+  document.querySelector("#calendar-occurrence-start").value =
+    event?.occurrence_start_at || "";
+  document.querySelector("#calendar-event-heading").textContent =
+    isEditing ? "Edit calendar event" : "Add calendar event";
+  document.querySelector("#save-calendar-event").textContent =
+    isEditing ? "Save changes" : "Add event";
+  document.querySelector("#delete-calendar-event").hidden = !isEditing;
+  document.querySelector("#calendar-edit-scope-field").hidden =
+    !isEditing || !event.recurrence_unit;
+
+  const createdBy = document.querySelector("#calendar-created-by");
+  const previousCreatedBy = event?.created_by || members[0]?.id;
+  createdBy.replaceChildren();
+  members.forEach((member) => {
+    createdBy.append(new Option(member.name, member.id));
+  });
+  createdBy.value = String(previousCreatedBy || "");
+  const participants = event?.participant_ids || (members[0] ? [members[0].id] : []);
+  renderCalendarParticipantOptions(participants);
+
+  const start = event
+    ? event.start_at
+    : `${calendarDateString(calendarSelectedDate)}T${String(
+      Math.min(23, new Date().getHours() + 1),
+    ).padStart(2, "0")}:00`;
+  const end = event
+    ? event.end_at
+    : (() => {
+      const startDate = new Date(start);
+      startDate.setHours(startDate.getHours() + 1);
+      return localDateTimeValue(startDate);
+    })();
+  const allDay = event ? Boolean(event.all_day) : false;
+  document.querySelector("#calendar-title").value = event?.title || "";
+  document.querySelector("#calendar-location").value = event?.location || "";
+  document.querySelector("#calendar-all-day").checked = allDay;
+  document.querySelector("#calendar-start-date").value = start.slice(0, 10);
+  document.querySelector("#calendar-end-date").value = end.slice(0, 10);
+  document.querySelector("#calendar-start-time").value =
+    allDay ? "09:00" : start.slice(11, 16);
+  document.querySelector("#calendar-end-time").value =
+    allDay ? "10:00" : end.slice(11, 16);
+  document.querySelector("#calendar-reminder").value =
+    event?.reminder_minutes == null ? "" : String(event.reminder_minutes);
+  document.querySelector("#calendar-repeat-unit").value =
+    event?.recurrence_unit || "";
+  document.querySelector("#calendar-repeat-interval").value =
+    event?.recurrence_interval || 1;
+  document.querySelector("#calendar-repeat-until").value =
+    event?.recurrence_until || "";
+  document.querySelector("#calendar-edit-scope").value =
+    event?.recurrence_unit ? "occurrence" : "series";
+  setCalendarAllDayMode(allDay);
+  setCalendarRepeatMode(Boolean(event?.recurrence_unit));
+}
+
+function openCalendarEvent(event = null) {
+  setCalendarEventFormValues(event);
+  calendarEventPanel.hidden = false;
+  calendarEventPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.querySelector("#calendar-title").focus({ preventScroll: true });
+}
+
+function calendarFormPayload() {
+  const allDay = document.querySelector("#calendar-all-day").checked;
+  const dateStart = document.querySelector("#calendar-start-date").value;
+  const dateEnd = document.querySelector("#calendar-end-date").value;
+  const repeatUnit = document.querySelector("#calendar-repeat-unit").value;
+  const reminderValue = document.querySelector("#calendar-reminder").value;
+  const payload = {
+    title: document.querySelector("#calendar-title").value,
+    location: document.querySelector("#calendar-location").value,
+    created_by: Number(document.querySelector("#calendar-created-by").value),
+    participant_ids: [
+      ...document.querySelectorAll(
+        'input[name="calendar-participant"]:checked',
+      ),
+    ].map((checkbox) => Number(checkbox.value)),
+    start_at: allDay
+      ? dateStart
+      : `${dateStart}T${document.querySelector("#calendar-start-time").value}`,
+    end_at: allDay
+      ? dateEnd
+      : `${dateEnd}T${document.querySelector("#calendar-end-time").value}`,
+    all_day: allDay,
+    reminder_minutes: reminderValue === "" ? null : Number(reminderValue),
+    recurrence_unit: repeatUnit || null,
+    recurrence_interval: repeatUnit
+      ? Number(document.querySelector("#calendar-repeat-interval").value)
+      : null,
+    recurrence_until: repeatUnit
+      ? document.querySelector("#calendar-repeat-until").value || null
+      : null,
+  };
+  if (calendarEditingEvent?.recurrence_unit) {
+    payload.scope = document.querySelector("#calendar-edit-scope").value;
+    payload.occurrence_start_at =
+      document.querySelector("#calendar-occurrence-start").value;
+  }
+  return payload;
+}
+
+async function saveCalendarEvent(event) {
+  event.preventDefault();
+  const eventId = document.querySelector("#calendar-event-id").value;
+  try {
+    await api(
+      eventId ? `/api/calendar/events/${eventId}` : "/api/calendar/events",
+      {
+        method: eventId ? "PATCH" : "POST",
+        body: JSON.stringify(calendarFormPayload()),
+      },
+    );
+    calendarEventPanel.hidden = true;
+    await loadCalendarEvents();
+  } catch (error) {
+    showNotice(error.message);
+  }
+}
+
+async function deleteCalendarEvent() {
+  if (!calendarEditingEvent) return;
+  const scope = calendarEditingEvent.recurrence_unit
+    ? document.querySelector("#calendar-edit-scope").value
+    : "series";
+  const description = scope === "occurrence"
+    ? `Delete "${calendarEditingEvent.title}" on ${formatCalendarDate(
+      calendarEditingEvent.occurrence_start_at,
+    )}?`
+    : `Delete "${calendarEditingEvent.title}"${calendarEditingEvent.recurrence_unit
+      ? " and every event in this series"
+      : ""}?`;
+  if (!window.confirm(description)) return;
+  try {
+    await api(`/api/calendar/events/${calendarEditingEvent.id}`, {
+      method: "DELETE",
+      body: JSON.stringify({
+        scope,
+        occurrence_start_at: calendarEditingEvent.occurrence_start_at,
+      }),
+    });
+    calendarEventPanel.hidden = true;
+    await loadCalendarEvents();
+  } catch (error) {
+    showNotice(error.message);
+  }
+}
+
+async function loadCalendarReminders() {
+  try {
+    const reminders = await api("/api/calendar/reminders/claim", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    reminders.forEach((reminder) => {
+      const item = document.createElement("li");
+      const title = document.createElement("strong");
+      title.textContent = reminder.title;
+      const participants = reminder.participants.length
+        ? ` · For ${reminder.participants.join(", ")}`
+        : "";
+      item.append(
+        title,
+        document.createTextNode(
+          ` · ${formatCalendarEventTime(reminder)}${participants}`,
+        ),
+      );
+      if (reminder.location) {
+        item.append(document.createTextNode(` · ${reminder.location}`));
+      }
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.className = "member-action";
+      dismiss.textContent = "Dismiss";
+      dismiss.addEventListener("click", () => item.remove());
+      item.append(dismiss);
+      calendarReminderList.append(item);
+    });
+    calendarReminderPanel.hidden = calendarReminderList.children.length === 0;
+  } catch (error) {
+    showNotice(error.message);
+  }
 }
 
 function renderTasks(tasks) {
@@ -535,6 +955,21 @@ async function loadMembers() {
     document.querySelector("#member-avatar-preview").replaceChildren(
       createAvatarImage(avatar.value)
     );
+    const calendarCreatedBy = document.querySelector("#calendar-created-by");
+    const selectedCreator = calendarCreatedBy.value;
+    calendarCreatedBy.replaceChildren();
+    members.forEach((member) => {
+      calendarCreatedBy.append(new Option(member.name, member.id));
+    });
+    calendarCreatedBy.value = members.some(
+      (member) => String(member.id) === selectedCreator,
+    )
+      ? selectedCreator
+      : String(members[0]?.id || "");
+    const selectedParticipants = [
+      ...document.querySelectorAll('input[name="calendar-participant"]:checked'),
+    ].map((checkbox) => Number(checkbox.value));
+    renderCalendarParticipantOptions(selectedParticipants);
     renderMembers();
   } catch (error) {
     showNotice(error.message);
@@ -734,6 +1169,68 @@ taskForm.addEventListener("submit", async (event) => {
 
 document.querySelector("#new-task-button").addEventListener("click", () => openTaskForm());
 document.querySelector("#messages-toggle").addEventListener("click", openMessageForm);
+document.querySelector("#calendar-toggle").addEventListener("click", async () => {
+  const showingCalendar = calendarView.hidden;
+  dashboardView.hidden = showingCalendar;
+  calendarView.hidden = !showingCalendar;
+  document.querySelector("#calendar-toggle").textContent =
+    showingCalendar ? "Tasks" : "Calendar";
+  if (showingCalendar) {
+    calendarMonth = new Date(
+      calendarSelectedDate.getFullYear(),
+      calendarSelectedDate.getMonth(),
+      1,
+    );
+    await loadCalendarEvents();
+  }
+});
+document.querySelector("#calendar-new-event").addEventListener("click", () => {
+  openCalendarEvent();
+});
+document.querySelector("#close-calendar-event").addEventListener("click", () => {
+  calendarEventPanel.hidden = true;
+});
+document.querySelector("#cancel-calendar-event").addEventListener("click", () => {
+  calendarEventPanel.hidden = true;
+});
+calendarEventForm.addEventListener("submit", saveCalendarEvent);
+document.querySelector("#delete-calendar-event").addEventListener(
+  "click",
+  deleteCalendarEvent,
+);
+document.querySelector("#calendar-all-day").addEventListener("change", (event) => {
+  setCalendarAllDayMode(event.target.checked);
+});
+document.querySelector("#calendar-repeat-unit").addEventListener("change", (event) => {
+  setCalendarRepeatMode(Boolean(event.target.value));
+});
+document.querySelector("#calendar-today").addEventListener("click", () => {
+  calendarSelectedDate = new Date();
+  calendarMonth = new Date(
+    calendarSelectedDate.getFullYear(),
+    calendarSelectedDate.getMonth(),
+    1,
+  );
+  loadCalendarEvents();
+});
+document.querySelector("#calendar-previous").addEventListener("click", () => {
+  calendarMonth = new Date(
+    calendarMonth.getFullYear(),
+    calendarMonth.getMonth() - 1,
+    1,
+  );
+  calendarSelectedDate = new Date(calendarMonth);
+  loadCalendarEvents();
+});
+document.querySelector("#calendar-next").addEventListener("click", () => {
+  calendarMonth = new Date(
+    calendarMonth.getFullYear(),
+    calendarMonth.getMonth() + 1,
+    1,
+  );
+  calendarSelectedDate = new Date(calendarMonth);
+  loadCalendarEvents();
+});
 document.querySelector("#display-toggle").addEventListener("click", () => {
   taskPanel.hidden = true;
   memberPanel.hidden = true;
@@ -923,9 +1420,14 @@ document.addEventListener("visibilitychange", () => {
 
 refreshData();
 loadDisplaySettings().catch((error) => showNotice(error.message));
+loadCalendarReminders();
 window.setInterval(() => {
   if (document.visibilityState === "visible") {
     loadTasks();
     loadMessages();
+    loadCalendarReminders();
   }
 }, 60_000);
+window.setInterval(() => {
+  if (document.visibilityState === "visible") loadCalendarReminders();
+}, CALENDAR_REMINDER_POLL_MS);

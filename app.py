@@ -1,3 +1,4 @@
+import calendar as calendar_module
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,10 @@ LEGACY_AVATARS = {
 DEFAULT_TAGS = ("Home", "School", "Chores")
 DEFAULT_SCREENSAVER_IDLE_MINUTES = 3
 MAX_SCREENSAVER_IDLE_MINUTES = 120
+CALENDAR_REMINDER_OPTIONS = (0, 10, 60, 1440)
+CALENDAR_RECURRENCE_UNITS = ("day", "week", "month", "year")
+MAX_CALENDAR_RECURRENCE_INTERVAL = 365
+MAX_CALENDAR_RANGE_DAYS = 62
 
 
 def create_app(test_config=None):
@@ -104,10 +109,74 @@ def create_app(test_config=None):
                 name TEXT PRIMARY KEY,
                 value INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS calendar_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                location TEXT NOT NULL DEFAULT '',
+                created_by INTEGER NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+                start_at TEXT NOT NULL,
+                end_at TEXT NOT NULL,
+                all_day INTEGER NOT NULL CHECK (all_day IN (0, 1)),
+                reminder_minutes INTEGER CHECK (
+                    reminder_minutes IS NULL OR reminder_minutes IN (0, 10, 60, 1440)
+                ),
+                recurrence_interval INTEGER,
+                recurrence_unit TEXT,
+                recurrence_until TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                CHECK (
+                    (recurrence_interval IS NULL AND recurrence_unit IS NULL)
+                    OR (
+                        recurrence_interval BETWEEN 1 AND 365
+                        AND recurrence_unit IN ('day', 'week', 'month', 'year')
+                    )
+                )
+            );
+            CREATE TABLE IF NOT EXISTS calendar_event_members (
+                event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+                member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+                PRIMARY KEY (event_id, member_id)
+            );
+            CREATE TABLE IF NOT EXISTS calendar_event_overrides (
+                event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+                occurrence_start_at TEXT NOT NULL,
+                cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0, 1)),
+                title TEXT NOT NULL,
+                location TEXT NOT NULL DEFAULT '',
+                created_by INTEGER NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+                start_at TEXT NOT NULL,
+                end_at TEXT NOT NULL,
+                all_day INTEGER NOT NULL CHECK (all_day IN (0, 1)),
+                reminder_minutes INTEGER CHECK (
+                    reminder_minutes IS NULL OR reminder_minutes IN (0, 10, 60, 1440)
+                ),
+                PRIMARY KEY (event_id, occurrence_start_at)
+            );
+            CREATE TABLE IF NOT EXISTS calendar_override_members (
+                event_id INTEGER NOT NULL,
+                occurrence_start_at TEXT NOT NULL,
+                member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+                PRIMARY KEY (event_id, occurrence_start_at, member_id),
+                FOREIGN KEY (event_id, occurrence_start_at)
+                    REFERENCES calendar_event_overrides(event_id, occurrence_start_at)
+                    ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS calendar_reminder_deliveries (
+                event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+                occurrence_start_at TEXT NOT NULL,
+                reminder_minutes INTEGER NOT NULL,
+                delivered_at TEXT NOT NULL,
+                PRIMARY KEY (event_id, occurrence_start_at, reminder_minutes)
+            );
             CREATE INDEX IF NOT EXISTS idx_tasks_due_at ON tasks(due_at);
             CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(completed);
             CREATE INDEX IF NOT EXISTS idx_messages_recipient
                 ON messages(recipient_id, is_read, created_at);
+            CREATE INDEX IF NOT EXISTS idx_calendar_events_start
+                ON calendar_events(start_at);
+            CREATE INDEX IF NOT EXISTS idx_calendar_members_member
+                ON calendar_event_members(member_id, event_id);
             """
         )
         db.execute(
@@ -200,6 +269,246 @@ def create_app(test_config=None):
         db.commit()
         return jsonify({"screensaver_idle_minutes": minutes})
 
+    @app.get("/api/calendar/events")
+    def list_calendar_events():
+        start_value = request.args.get("start")
+        end_value = request.args.get("end")
+        try:
+            start_date = datetime.strptime(start_value, "%Y-%m-%d").date()
+            end_date = datetime.strptime(end_value, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return _error("Calendar start and end must be valid YYYY-MM-DD dates.")
+        if (
+            start_date.isoformat() != start_value
+            or end_date.isoformat() != end_value
+            or end_date <= start_date
+            or (end_date - start_date).days > MAX_CALENDAR_RANGE_DAYS
+        ):
+            return _error(
+                f"Calendar range must be valid and no longer than "
+                f"{MAX_CALENDAR_RANGE_DAYS} days."
+            )
+        return jsonify(_calendar_events_in_range(get_db(), start_date, end_date))
+
+    @app.post("/api/calendar/events")
+    def create_calendar_event():
+        db = get_db()
+        values, error = _calendar_values(_json_body(), db)
+        if error:
+            return _error(error)
+        now = _utc_now()
+        cursor = db.execute(
+            """
+            INSERT INTO calendar_events
+                (title, location, created_by, start_at, end_at, all_day,
+                 reminder_minutes, recurrence_interval, recurrence_unit,
+                 recurrence_until, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                values["title"],
+                values["location"],
+                values["created_by"],
+                values["start_at"],
+                values["end_at"],
+                values["all_day"],
+                values["reminder_minutes"],
+                values["recurrence_interval"],
+                values["recurrence_unit"],
+                values["recurrence_until"],
+                now,
+                now,
+            ),
+        )
+        event_id = cursor.lastrowid
+        db.executemany(
+            "INSERT INTO calendar_event_members (event_id, member_id) VALUES (?, ?)",
+            [(event_id, member_id) for member_id in values["participant_ids"]],
+        )
+        db.commit()
+        return jsonify({"id": event_id}), 201
+
+    @app.patch("/api/calendar/events/<int:event_id>")
+    def update_calendar_event(event_id):
+        db = get_db()
+        event_row = db.execute(
+            "SELECT * FROM calendar_events WHERE id = ?", (event_id,)
+        ).fetchone()
+        if event_row is None:
+            return _error("Calendar event not found.", 404)
+        event = dict(event_row)
+        data = _json_body()
+        values, error = _calendar_values(data, db)
+        if error:
+            return _error(error)
+        scope = data.get("scope", "series")
+        if scope not in ("occurrence", "series"):
+            return _error("Choose whether to update this occurrence or the series.")
+
+        if scope == "occurrence":
+            occurrence_value = data.get("occurrence_start_at")
+            try:
+                occurrence_start = datetime.strptime(
+                    occurrence_value,
+                    "%Y-%m-%d" if event["all_day"] else "%Y-%m-%dT%H:%M",
+                )
+            except (TypeError, ValueError):
+                return _error("Choose a valid occurrence to update.")
+            if not _calendar_is_occurrence(event, occurrence_start):
+                return _error("That date is not an occurrence of this repeating event.")
+            _save_calendar_override(db, event_id, occurrence_value, values)
+            db.execute(
+                """
+                DELETE FROM calendar_reminder_deliveries
+                WHERE event_id = ? AND occurrence_start_at = ?
+                """,
+                (event_id, occurrence_value),
+            )
+        else:
+            _remap_calendar_overrides(db, event, values)
+            db.execute(
+                """
+                UPDATE calendar_events
+                SET title = ?, location = ?, created_by = ?, start_at = ?, end_at = ?,
+                    all_day = ?, reminder_minutes = ?, recurrence_interval = ?,
+                    recurrence_unit = ?, recurrence_until = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    values["title"],
+                    values["location"],
+                    values["created_by"],
+                    values["start_at"],
+                    values["end_at"],
+                    values["all_day"],
+                    values["reminder_minutes"],
+                    values["recurrence_interval"],
+                    values["recurrence_unit"],
+                    values["recurrence_until"],
+                    _utc_now(),
+                    event_id,
+                ),
+            )
+            db.execute(
+                "DELETE FROM calendar_event_members WHERE event_id = ?", (event_id,)
+            )
+            db.executemany(
+                "INSERT INTO calendar_event_members (event_id, member_id) VALUES (?, ?)",
+                [
+                    (event_id, member_id)
+                    for member_id in values["participant_ids"]
+                ],
+            )
+            db.execute(
+                "DELETE FROM calendar_reminder_deliveries WHERE event_id = ?",
+                (event_id,),
+            )
+        db.commit()
+        return jsonify({"id": event_id})
+
+    @app.delete("/api/calendar/events/<int:event_id>")
+    def delete_calendar_event(event_id):
+        db = get_db()
+        event_row = db.execute(
+            "SELECT * FROM calendar_events WHERE id = ?", (event_id,)
+        ).fetchone()
+        if event_row is None:
+            return _error("Calendar event not found.", 404)
+        event = dict(event_row)
+        data = _json_body()
+        scope = data.get("scope", "series")
+        if scope == "series":
+            db.execute("DELETE FROM calendar_events WHERE id = ?", (event_id,))
+        elif scope == "occurrence":
+            occurrence_value = data.get("occurrence_start_at")
+            try:
+                occurrence_start = datetime.strptime(
+                    occurrence_value,
+                    "%Y-%m-%d" if event["all_day"] else "%Y-%m-%dT%H:%M",
+                )
+            except (TypeError, ValueError):
+                return _error("Choose a valid occurrence to delete.")
+            if not _calendar_is_occurrence(event, occurrence_start):
+                return _error("That date is not an occurrence of this repeating event.")
+            base_values = {
+                key: event[key]
+                for key in (
+                    "title",
+                    "location",
+                    "created_by",
+                    "start_at",
+                    "end_at",
+                    "all_day",
+                    "reminder_minutes",
+                    "recurrence_interval",
+                    "recurrence_unit",
+                    "recurrence_until",
+                )
+            }
+            _save_calendar_override(
+                db, event_id, occurrence_value, base_values, cancelled=True
+            )
+            db.execute(
+                """
+                DELETE FROM calendar_reminder_deliveries
+                WHERE event_id = ? AND occurrence_start_at = ?
+                """,
+                (event_id, occurrence_value),
+            )
+        else:
+            return _error("Choose whether to delete this occurrence or the series.")
+        db.commit()
+        return "", 204
+
+    @app.post("/api/calendar/reminders/claim")
+    def claim_calendar_reminders():
+        db = get_db()
+        now = datetime.now().replace(second=0, microsecond=0)
+        occurrences = _calendar_events_in_range(
+            db,
+            now.date() - timedelta(days=2),
+            now.date() + timedelta(days=3),
+        )
+        reminders = []
+        for occurrence in occurrences:
+            minutes = occurrence["reminder_minutes"]
+            if minutes is None:
+                continue
+            start = datetime.strptime(
+                occurrence["start_at"],
+                "%Y-%m-%d" if occurrence["all_day"] else "%Y-%m-%dT%H:%M",
+            )
+            due_at = start - timedelta(minutes=minutes)
+            if not timedelta(0) <= now - due_at <= timedelta(minutes=5):
+                continue
+            cursor = db.execute(
+                """
+                INSERT OR IGNORE INTO calendar_reminder_deliveries
+                    (event_id, occurrence_start_at, reminder_minutes, delivered_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    occurrence["id"],
+                    occurrence["occurrence_start_at"],
+                    minutes,
+                    _utc_now(),
+                ),
+            )
+            if cursor.rowcount:
+                reminders.append(
+                    {
+                        "event_id": occurrence["id"],
+                        "occurrence_start_at": occurrence["occurrence_start_at"],
+                        "title": occurrence["title"],
+                        "start_at": occurrence["start_at"],
+                        "all_day": occurrence["all_day"],
+                        "participants": occurrence["participants"],
+                        "location": occurrence["location"],
+                    }
+                )
+        db.commit()
+        return jsonify(reminders)
+
     @app.get("/api/members")
     def list_members():
         members = get_db().execute(
@@ -277,9 +586,21 @@ def create_app(test_config=None):
             "SELECT COUNT(*) FROM messages WHERE sender_id = ? OR recipient_id = ?",
             (member_id, member_id),
         ).fetchone()[0]
-        if assigned_count or message_count:
+        calendar_count = db.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM calendar_events WHERE created_by = ?)
+                + (SELECT COUNT(*) FROM calendar_event_members WHERE member_id = ?)
+                + (SELECT COUNT(*) FROM calendar_event_overrides WHERE created_by = ?)
+                + (SELECT COUNT(*) FROM calendar_override_members WHERE member_id = ?)
+            """,
+            (member_id, member_id, member_id, member_id),
+        ).fetchone()[0]
+        if assigned_count or message_count or calendar_count:
             return _error(
-                "Remove this member's tasks and messages before removing them.", 409
+                "Remove this member's tasks, messages, and calendar events before "
+                "removing them.",
+                409,
             )
         db.execute("DELETE FROM members WHERE id = ?", (member_id,))
         db.commit()
@@ -698,6 +1019,519 @@ def _cleanup_completed_tasks(db):
 
 def _error(message, status=400):
     return jsonify({"error": message}), status
+
+
+def _calendar_parse_value(value, all_day, key):
+    if not isinstance(value, str):
+        return None, f"{key.replace('_', ' ').capitalize()} is required."
+    try:
+        if all_day:
+            parsed_date = datetime.strptime(value, "%Y-%m-%d").date()
+            return parsed_date.isoformat(), None
+        parsed_datetime = datetime.fromisoformat(value)
+    except ValueError:
+        return None, f"Enter a valid {key.replace('_', ' ')}."
+    if parsed_datetime.tzinfo is not None or "T" not in value:
+        return None, "Timed calendar events must use the household's local time."
+    return parsed_datetime.strftime("%Y-%m-%dT%H:%M"), None
+
+
+def _calendar_values(data, db):
+    title, error = _text_value(data, "title", required=True, max_length=120)
+    if error:
+        return None, error
+    location, error = _text_value(data, "location", max_length=200)
+    if error:
+        return None, error
+    created_by = data.get("created_by")
+    if isinstance(created_by, bool) or not isinstance(created_by, int) or created_by < 1:
+        return None, "Choose a household member who added the event."
+    if not _member_exists(db, created_by):
+        return None, "Choose a household member that still exists."
+    participant_ids = data.get("participant_ids")
+    if (
+        not isinstance(participant_ids, list)
+        or not participant_ids
+        or any(
+            isinstance(member_id, bool)
+            or not isinstance(member_id, int)
+            or member_id < 1
+            for member_id in participant_ids
+        )
+    ):
+        return None, "Choose at least one household member for this event."
+    participant_ids = list(dict.fromkeys(participant_ids))
+    for member_id in participant_ids:
+        if not _member_exists(db, member_id):
+            return None, "Choose household members that still exist."
+
+    all_day = data.get("all_day")
+    if not isinstance(all_day, bool):
+        return None, "Choose whether the event lasts all day."
+    start_at, error = _calendar_parse_value(data.get("start_at"), all_day, "start_at")
+    if error:
+        return None, error
+    end_at, error = _calendar_parse_value(data.get("end_at"), all_day, "end_at")
+    if error:
+        return None, error
+    if all_day:
+        valid_range = end_at >= start_at
+    else:
+        valid_range = end_at > start_at
+    if not valid_range:
+        return None, "The event end must be after its start."
+
+    reminder_minutes = data.get("reminder_minutes")
+    if (
+        reminder_minutes is not None
+        and (
+            isinstance(reminder_minutes, bool)
+            or not isinstance(reminder_minutes, int)
+            or reminder_minutes not in CALENDAR_REMINDER_OPTIONS
+        )
+    ):
+        return None, "Choose a valid event reminder."
+
+    recurrence_unit = data.get("recurrence_unit")
+    recurrence_interval = data.get("recurrence_interval")
+    recurrence_until = data.get("recurrence_until") or None
+    if recurrence_unit is None:
+        if recurrence_interval is not None:
+            return None, "A repeat interval requires a repeat frequency."
+        recurrence_interval = None
+    else:
+        if recurrence_unit not in CALENDAR_RECURRENCE_UNITS:
+            return None, "Choose a valid repeat frequency."
+        if (
+            isinstance(recurrence_interval, bool)
+            or not isinstance(recurrence_interval, int)
+            or not 1 <= recurrence_interval <= MAX_CALENDAR_RECURRENCE_INTERVAL
+        ):
+            return None, "Repeat interval must be from 1 to 365."
+    if recurrence_until is not None:
+        if not isinstance(recurrence_until, str):
+            return None, "Repeat-until must be a valid date."
+        try:
+            recurrence_until_date = datetime.strptime(
+                recurrence_until, "%Y-%m-%d"
+            ).date()
+        except ValueError:
+            return None, "Repeat-until must be a valid date."
+        if recurrence_until_date.isoformat() != recurrence_until:
+            return None, "Repeat-until must be a valid date."
+        if recurrence_unit is None:
+            return None, "A repeat-until date requires a repeating event."
+        if recurrence_until < start_at[:10]:
+            return None, "Repeat-until cannot be before the event starts."
+
+    return {
+        "title": title,
+        "location": location or "",
+        "created_by": created_by,
+        "participant_ids": participant_ids,
+        "start_at": start_at,
+        "end_at": end_at,
+        "all_day": int(all_day),
+        "reminder_minutes": reminder_minutes,
+        "recurrence_interval": recurrence_interval,
+        "recurrence_unit": recurrence_unit,
+        "recurrence_until": recurrence_until,
+    }, None
+
+
+def _calendar_add_months(value, months):
+    month_index = value.year * 12 + value.month - 1 + months
+    year, month = divmod(month_index, 12)
+    month += 1
+    day = min(value.day, calendar_module.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def _calendar_occurrence_at(start, interval, unit, index):
+    offset = interval * index
+    if unit == "day":
+        return start + timedelta(days=offset)
+    if unit == "week":
+        return start + timedelta(weeks=offset)
+    if unit == "month":
+        return _calendar_add_months(start, offset)
+    return start.replace(
+        year=start.year + offset,
+        day=min(
+            start.day,
+            calendar_module.monthrange(start.year + offset, start.month)[1],
+        ),
+    )
+
+
+def _calendar_occurrence_index(start, interval, unit, occurrence):
+    if unit == "day":
+        difference = (occurrence - start).days
+        index = difference // interval if difference >= 0 else -1
+    elif unit == "week":
+        difference = (occurrence - start).days
+        index = difference // (7 * interval) if difference >= 0 else -1
+    elif unit == "month":
+        difference = (occurrence.year - start.year) * 12 + occurrence.month - start.month
+        index = difference // interval if difference >= 0 else -1
+    else:
+        difference = occurrence.year - start.year
+        index = difference // interval if difference >= 0 else -1
+    if index < 0 or _calendar_occurrence_at(start, interval, unit, index) != occurrence:
+        return None
+    return index
+
+
+def _calendar_occurrences_in_range(event, start_date, end_date):
+    all_day = bool(event["all_day"])
+    parse = (
+        lambda value: datetime.combine(
+            datetime.strptime(value, "%Y-%m-%d").date(), datetime.min.time()
+        )
+        if all_day
+        else datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    )
+    base_start = parse(event["start_at"])
+    base_end = parse(event["end_at"])
+    range_start = datetime.combine(start_date, datetime.min.time())
+    range_end = datetime.combine(end_date, datetime.min.time())
+    interval = event["recurrence_interval"]
+    unit = event["recurrence_unit"]
+    if interval is None or unit is None:
+        if base_start < range_end and base_end >= range_start:
+            yield base_start
+        return
+
+    lower_bound = range_start - (base_end - base_start)
+    if unit == "day":
+        difference = max(0, (lower_bound.date() - base_start.date()).days)
+        index = max(0, difference // interval - 1)
+    elif unit == "week":
+        difference = max(0, (lower_bound.date() - base_start.date()).days)
+        index = max(0, difference // (7 * interval) - 1)
+    elif unit == "month":
+        difference = max(
+            0,
+            (lower_bound.year - base_start.year) * 12
+            + lower_bound.month
+            - base_start.month,
+        )
+        index = max(0, difference // interval - 1)
+    else:
+        difference = max(0, lower_bound.year - base_start.year)
+        index = max(0, difference // interval - 1)
+
+    until = (
+        datetime.strptime(event["recurrence_until"], "%Y-%m-%d").date()
+        if event["recurrence_until"]
+        else None
+    )
+    while True:
+        occurrence = _calendar_occurrence_at(base_start, interval, unit, index)
+        if occurrence >= range_end:
+            return
+        if until is not None and occurrence.date() > until:
+            return
+        if occurrence + (base_end - base_start) >= range_start:
+            yield occurrence
+        index += 1
+
+
+def _calendar_is_occurrence(event, occurrence_start):
+    if event["recurrence_unit"] is None:
+        scheduled_start = datetime.strptime(
+            event["start_at"],
+            "%Y-%m-%d" if event["all_day"] else "%Y-%m-%dT%H:%M",
+        )
+        return occurrence_start == scheduled_start
+    base_start = datetime.strptime(
+        event["start_at"],
+        "%Y-%m-%d" if event["all_day"] else "%Y-%m-%dT%H:%M",
+    )
+    index = _calendar_occurrence_index(
+        base_start,
+        event["recurrence_interval"],
+        event["recurrence_unit"],
+        occurrence_start,
+    )
+    if index is None:
+        return False
+    if event["recurrence_until"]:
+        until = datetime.strptime(event["recurrence_until"], "%Y-%m-%d").date()
+        return occurrence_start.date() <= until
+    return True
+
+
+def _save_calendar_override(
+    db, event_id, occurrence_start_at, values, cancelled=False
+):
+    db.execute(
+        """
+        INSERT INTO calendar_event_overrides
+            (event_id, occurrence_start_at, cancelled, title, location, created_by,
+             start_at, end_at, all_day, reminder_minutes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(event_id, occurrence_start_at) DO UPDATE SET
+            cancelled = excluded.cancelled,
+            title = excluded.title,
+            location = excluded.location,
+            created_by = excluded.created_by,
+            start_at = excluded.start_at,
+            end_at = excluded.end_at,
+            all_day = excluded.all_day,
+            reminder_minutes = excluded.reminder_minutes
+        """,
+        (
+            event_id,
+            occurrence_start_at,
+            int(cancelled),
+            values["title"],
+            values["location"],
+            values["created_by"],
+            values["start_at"],
+            values["end_at"],
+            values["all_day"],
+            values["reminder_minutes"],
+        ),
+    )
+    db.execute(
+        """
+        DELETE FROM calendar_override_members
+        WHERE event_id = ? AND occurrence_start_at = ?
+        """,
+        (event_id, occurrence_start_at),
+    )
+    member_ids = values.get("participant_ids")
+    if member_ids is None:
+        member_ids = _calendar_member_ids(db, event_id)
+    db.executemany(
+        """
+        INSERT INTO calendar_override_members
+            (event_id, occurrence_start_at, member_id)
+        VALUES (?, ?, ?)
+        """,
+        [
+            (event_id, occurrence_start_at, member_id)
+            for member_id in member_ids
+        ],
+    )
+
+
+def _remap_calendar_overrides(db, event, values):
+    overrides = db.execute(
+        "SELECT * FROM calendar_event_overrides WHERE event_id = ?",
+        (event["id"],),
+    ).fetchall()
+    if not overrides:
+        return
+    old_all_day = bool(event["all_day"])
+    new_all_day = bool(values["all_day"])
+    old_start = datetime.strptime(
+        event["start_at"], "%Y-%m-%d" if old_all_day else "%Y-%m-%dT%H:%M"
+    )
+    new_start = datetime.strptime(
+        values["start_at"], "%Y-%m-%d" if new_all_day else "%Y-%m-%dT%H:%M"
+    )
+    old_interval = event["recurrence_interval"]
+    old_unit = event["recurrence_unit"]
+    new_interval = values["recurrence_interval"]
+    new_unit = values["recurrence_unit"]
+    remapped = []
+    for row in overrides:
+        override = dict(row)
+        old_occurrence = datetime.strptime(
+            override["occurrence_start_at"],
+            "%Y-%m-%d" if old_all_day else "%Y-%m-%dT%H:%M",
+        )
+        if old_unit is None:
+            index = 0 if old_occurrence == old_start else None
+        else:
+            index = _calendar_occurrence_index(
+                old_start, old_interval, old_unit, old_occurrence
+            )
+        if index is None or (new_unit is None and index > 0):
+            continue
+        if new_unit is None:
+            new_occurrence = new_start
+        else:
+            new_occurrence = _calendar_occurrence_at(
+                new_start, new_interval, new_unit, index
+            )
+            if (
+                values["recurrence_until"]
+                and new_occurrence.date().isoformat() > values["recurrence_until"]
+            ):
+                continue
+        delta = new_occurrence - old_occurrence
+        old_override_all_day = bool(override["all_day"])
+        override_start = datetime.strptime(
+            override["start_at"],
+            "%Y-%m-%d" if old_override_all_day else "%Y-%m-%dT%H:%M",
+        ) + delta
+        override_end = datetime.strptime(
+            override["end_at"],
+            "%Y-%m-%d" if old_override_all_day else "%Y-%m-%dT%H:%M",
+        ) + delta
+        member_ids = _calendar_member_ids(
+            db, event["id"], override["occurrence_start_at"]
+        )
+        override.update(
+            {
+                "occurrence_start_at": _calendar_value_text(
+                    new_occurrence, new_all_day
+                ),
+                "start_at": _calendar_value_text(override_start, new_all_day),
+                "end_at": _calendar_value_text(override_end, new_all_day),
+                "all_day": int(new_all_day),
+                "participant_ids": member_ids,
+            }
+        )
+        remapped.append(override)
+    db.execute(
+        "DELETE FROM calendar_event_overrides WHERE event_id = ?",
+        (event["id"],),
+    )
+    for override in remapped:
+        _save_calendar_override(
+            db,
+            event["id"],
+            override["occurrence_start_at"],
+            override,
+            cancelled=bool(override["cancelled"]),
+        )
+
+
+def _calendar_value_text(value, all_day):
+    return value.strftime("%Y-%m-%d" if all_day else "%Y-%m-%dT%H:%M")
+
+
+def _calendar_member_ids(db, event_id, occurrence_start_at=None):
+    if occurrence_start_at is None:
+        rows = db.execute(
+            "SELECT member_id FROM calendar_event_members WHERE event_id = ?",
+            (event_id,),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """
+            SELECT member_id FROM calendar_override_members
+            WHERE event_id = ? AND occurrence_start_at = ?
+            """,
+            (event_id, occurrence_start_at),
+        ).fetchall()
+    return [row["member_id"] for row in rows]
+
+
+def _calendar_events_in_range(db, start_date, end_date):
+    rows = db.execute(
+        """
+        SELECT e.*, creator.name AS created_by_name
+        FROM calendar_events AS e
+        JOIN members AS creator ON creator.id = e.created_by
+        ORDER BY e.start_at, e.id
+        """
+    ).fetchall()
+    members = {
+        row["id"]: row["name"]
+        for row in db.execute("SELECT id, name FROM members").fetchall()
+    }
+    results = []
+    for row in rows:
+        event = dict(row)
+        event_id = event["id"]
+        base_members = _calendar_member_ids(db, event_id)
+        overrides = {
+            override["occurrence_start_at"]: dict(override)
+            for override in db.execute(
+                """
+                SELECT * FROM calendar_event_overrides
+                WHERE event_id = ?
+                """,
+                (event_id,),
+            ).fetchall()
+        }
+        added_overrides = set()
+
+        def append_occurrence(scheduled_start, override=None):
+            key = _calendar_value_text(scheduled_start, bool(event["all_day"]))
+            added_overrides.add(key)
+            if override is not None and override["cancelled"]:
+                return
+            occurrence = event.copy()
+            if override is not None:
+                occurrence.update(override)
+                occurrence["is_override"] = True
+                occurrence_members = _calendar_member_ids(db, event_id, key)
+            else:
+                occurrence["is_override"] = False
+                occurrence_members = base_members
+                offset = scheduled_start - base_start
+                value_format = (
+                    "%Y-%m-%d"
+                    if event["all_day"]
+                    else "%Y-%m-%dT%H:%M"
+                )
+                occurrence["start_at"] = _calendar_value_text(
+                    datetime.strptime(event["start_at"], value_format) + offset,
+                    bool(event["all_day"]),
+                )
+                occurrence["end_at"] = _calendar_value_text(
+                    datetime.strptime(event["end_at"], value_format) + offset,
+                    bool(event["all_day"]),
+                )
+            occurrence["occurrence_start_at"] = key
+            occurrence["participant_ids"] = occurrence_members
+            occurrence["participants"] = [
+                members[member_id]
+                for member_id in occurrence_members
+                if member_id in members
+            ]
+            occurrence["created_by_name"] = members.get(
+                occurrence["created_by"], ""
+            )
+            effective_start = datetime.strptime(
+                occurrence["start_at"],
+                "%Y-%m-%d" if occurrence["all_day"] else "%Y-%m-%dT%H:%M",
+            )
+            effective_end = datetime.strptime(
+                occurrence["end_at"],
+                "%Y-%m-%d" if occurrence["all_day"] else "%Y-%m-%dT%H:%M",
+            )
+            if effective_start < datetime.combine(
+                end_date, datetime.min.time()
+            ) and effective_end >= datetime.combine(
+                start_date, datetime.min.time()
+            ):
+                results.append(occurrence)
+
+        base_start = datetime.strptime(
+            event["start_at"],
+            "%Y-%m-%d" if event["all_day"] else "%Y-%m-%dT%H:%M",
+        )
+        for scheduled_start in _calendar_occurrences_in_range(
+            event, start_date, end_date
+        ):
+            key = _calendar_value_text(scheduled_start, bool(event["all_day"]))
+            append_occurrence(scheduled_start, overrides.get(key))
+
+        if event["recurrence_unit"]:
+            for key, override in overrides.items():
+                if key in added_overrides or override["cancelled"]:
+                    continue
+                scheduled_start = datetime.strptime(
+                    key,
+                    "%Y-%m-%d" if event["all_day"] else "%Y-%m-%dT%H:%M",
+                )
+                if _calendar_occurrence_index(
+                    base_start,
+                    event["recurrence_interval"],
+                    event["recurrence_unit"],
+                    scheduled_start,
+                ) is not None:
+                    append_occurrence(scheduled_start, override)
+
+    results.sort(key=lambda occurrence: (occurrence["start_at"], occurrence["id"]))
+    return results
 
 
 app = create_app()
